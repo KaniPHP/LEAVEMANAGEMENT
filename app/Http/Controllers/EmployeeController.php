@@ -9,9 +9,14 @@ use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Throwable;
+use App\Repositories\Contracts\EmployeeRepositoryInterface;
 
 class EmployeeController extends Controller
 {
+    public function __construct(private EmployeeRepositoryInterface $employees)
+    {
+    }
+
     private function authorizeAdmin(): void
     {
         abort_unless(auth()->check() && auth()->user()->is_admin, 403);
@@ -23,19 +28,7 @@ class EmployeeController extends Controller
     public function index()
     {
         $this->authorizeAdmin();
-        $employees = User::query()
-            ->where('is_admin', false)
-            ->when(request('search'), function ($query, $search) {
-                $query->where(function ($query) use ($search) {
-                    $query->where('name', 'like', "%{$search}%")
-                        ->orWhere('email', 'like', "%{$search}%")
-                        ->orWhere('department', 'like', "%{$search}%")
-                        ->orWhere('designation', 'like', "%{$search}%");
-                });
-            })
-            ->latest()
-            ->paginate(10)
-            ->withQueryString();
+        $employees = $this->employees->paginateEmployees(request('search'), 5);
 
         return view('employees.index', compact('employees'));
     }
@@ -64,7 +57,7 @@ class EmployeeController extends Controller
                 'password' => ['required', 'string', 'min:8', 'confirmed'],
             ]);
 
-            DB::transaction(fn () => User::create([
+            DB::transaction(fn () => $this->employees->createEmployee([
                 ...$validated,
                 'is_admin' => false,
                 'leave_balances' => ['CL' => 1, 'SL' => 1, 'EL' => 12],
@@ -90,6 +83,7 @@ class EmployeeController extends Controller
     public function show(User $employee)
     {
         $this->authorizeAdmin();
+        $employee = $this->employees->findEmployee($employee->id);
         return view('employees.show', ['user' => $employee]);
     }
 
@@ -99,6 +93,7 @@ class EmployeeController extends Controller
     public function edit(User $employee)
     {
         $this->authorizeAdmin();
+        $employee = $this->employees->findEmployee($employee->id);
         return view('employees.edit', ['user' => $employee]);
     }
 
@@ -127,7 +122,7 @@ class EmployeeController extends Controller
                 $updateData['password'] = $validated['password'];
             }
 
-            DB::transaction(fn () => $employee->update($updateData));
+            DB::transaction(fn () => $this->employees->updateEmployee($employee, $updateData));
 
             return $request->expectsJson()
                 ? response()->json(['success' => true, 'message' => 'Employee updated successfully.', 'redirect' => route('employees.index')])
@@ -149,7 +144,7 @@ class EmployeeController extends Controller
     {
         $this->authorizeAdmin();
         try {
-            DB::transaction(fn () => $employee->delete());
+            DB::transaction(fn () => $this->employees->deleteEmployee($employee));
             return request()->expectsJson()
                 ? response()->json(['success' => true, 'message' => 'Employee deleted successfully.', 'redirect' => route('employees.index')])
                 : redirect()->route('employees.index')->with('success', 'Employee deleted successfully.');

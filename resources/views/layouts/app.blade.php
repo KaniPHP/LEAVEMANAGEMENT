@@ -18,6 +18,7 @@
     <style>
         :root{--ink:#17213b;--muted:#7b839a;--line:#edf0f7;--purple:#7259d9;--purple2:#5b43be;--bg:#f7f8fc}
         *{box-sizing:border-box} body{margin:0;font-family:"Manrope",sans-serif;color:var(--ink);background:var(--bg)}
+        [aria-invalid="true"]{border-color:#d84d66!important;box-shadow:0 0 0 3px rgba(216,77,102,.08)!important}
         a{text-decoration:none;color:inherit} button,input,select{font:inherit}
         .shell{min-height:100vh;display:grid;grid-template-columns:232px 1fr}
         .sidebar{position:fixed;inset:0 auto 0 0;width:232px;background:#fff;border-right:1px solid var(--line);padding:28px 18px;display:flex;flex-direction:column;z-index:20}
@@ -34,10 +35,14 @@
         .logout-btn{border:0;background:none;color:#9a84d9;font-weight:700;cursor:pointer;padding:10px}
         .content{padding:28px 38px 40px}.mobile-menu{display:none;border:0;background:#fff;font-size:22px}
         .flash{margin-bottom:18px;padding:13px 16px;border-radius:10px;background:#ecfdf5;border:1px solid #bbf7d0;color:#16804a;font-size:14px}
-        .card{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 28px rgba(49,53,83,.04)}
+        .card{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 28px rgba(49,53,83,.04);min-width:0}
+        .content-grid>*,.leave-grid>*,.layout>*{min-width:0}
+        .layout-filter{display:flex;justify-content:flex-end;margin-bottom:12px}
+        .layout-pagination{margin-top:12px}
+        @media(min-width:901px){.layout-pagination{margin-left:338px}}
         .btn{border:0;border-radius:10px;padding:11px 16px;font-weight:700;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer}
         .btn-primary{background:linear-gradient(135deg,var(--purple),#8b6be6);color:#fff}.btn-secondary{background:#f4f3fa;color:#66569d}.btn-danger{background:#fff0f2;color:#d84d66}
-        .pagination{display:flex;gap:6px;margin-top:18px}.pagination nav{display:none}.pagination a,.pagination span{display:inline-block;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px}
+        .pagination-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}.pagination-range{font-size:12px;font-weight:700;color:var(--muted)}.pagination-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.pagination-btn{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:34px;padding:0 11px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:12px;font-weight:700}a.pagination-btn:hover{border-color:#d9d2f5;color:var(--purple)}.pagination-btn.is-active{background:var(--purple);border-color:var(--purple);color:#fff}.pagination-btn.is-disabled{color:#c0c5d4;background:#fafbfe;pointer-events:none}.pagination-dots{padding:0 4px;color:var(--muted);font-size:12px}
         .notification-wrap{position:relative}.notification-badge{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;background:#e86f91;color:#fff;font-size:10px;display:grid;place-items:center;border:2px solid #fff}.notification-menu{display:none;position:absolute;right:0;top:48px;width:340px;max-height:420px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 45px rgba(49,53,83,.14);z-index:50}.notification-menu.open{display:block}.notification-item{display:block;padding:12px 14px;border-bottom:1px solid var(--line);font-size:12px;position:relative}.notification-item.unread{background:#f4f1ff;border-left:3px solid #7259d9;font-weight:700}.notification-item.read{background:#fff;color:#7b839a;border-left:3px solid transparent}.notification-item strong{display:block;margin-bottom:3px}.notification-item span{color:var(--muted);font-size:10px}.notification-status{float:right;font-size:9px;text-transform:uppercase;color:#7259d9}.notification-item.read .notification-status{color:#a7adbd}.notification-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);font-size:12px;font-weight:800}.notification-head button{border:0;background:none;color:var(--purple);font-size:10px;font-weight:700;cursor:pointer}
         @media(max-width:900px){.shell{grid-template-columns:1fr}.sidebar{transform:translateX(-100%);transition:.25s}.sidebar.open{transform:translateX(0);box-shadow:20px 0 40px rgba(30,38,70,.12)}.main{grid-column:1}.mobile-menu{display:block}.topbar{padding:0 20px}.content{padding:22px 20px}}
         @media(max-width:600px){.topbar h1{font-size:17px}.top-actions .icon-btn{display:none}.content{padding:18px 14px}.profile-mini span{display:none}}
@@ -96,17 +101,47 @@
             </div>
         </header>
         <div class="content">
-            @if(session('success'))<div class="flash">{{ session('success') }}</div>@endif
             @yield('content')
         </div>
     </main>
 </div>
 <script>
+@if(session('success'))
+Swal.fire({icon:'success',title:@js(session('success')),timer:1800,showConfirmButton:false});
+@endif
+@if(session('error'))
+Swal.fire({icon:'error',title:'Unable to complete',text:@js(session('error'))});
+@endif
+
+function clearInlineErrors(form) {
+    form.querySelectorAll('.ajax-field-error').forEach(function (element) { element.remove(); });
+    form.querySelectorAll('[aria-invalid="true"]').forEach(function (field) {
+        field.removeAttribute('aria-invalid');
+    });
+}
+
+function showInlineErrors(form, errors) {
+    clearInlineErrors(form);
+    if (!errors) return;
+    Object.entries(errors).forEach(function ([name, messages]) {
+        const field = form.elements.namedItem(name);
+        if (!field) return;
+        field.setAttribute('aria-invalid', 'true');
+        const wrapper = field.closest('.field') || field.parentElement;
+        const message = document.createElement('div');
+        message.className = 'field-error ajax-field-error';
+        message.style.cssText = 'color:#d84d66;font-size:11px;margin-top:6px';
+        message.textContent = Array.isArray(messages) ? messages[0] : messages;
+        wrapper.appendChild(message);
+    });
+}
+
 async function submitAjaxForm(form) {
     if (form.dataset.submitting === 'true') return;
     form.dataset.submitting = 'true';
     const submitter = form.querySelector('[type="submit"], button:not([type])');
     if (submitter) submitter.disabled = true;
+    clearInlineErrors(form);
 
     try {
         const response = await fetch(form.action, {
@@ -125,6 +160,10 @@ async function submitAjaxForm(form) {
         await Swal.fire({icon:'success', title:data.message || 'Completed', timer:1200, showConfirmButton:false});
         window.location.href = data.redirect || window.location.href;
     } catch (error) {
+        showInlineErrors(form, error.errors);
+        if (error.errors) {
+            return;
+        }
         const message = error.message || (error.errors ? Object.values(error.errors).flat().join(' ') : 'Please check the form fields.');
         Swal.fire({icon:'error', title:'Unable to complete', text:message});
     } finally {

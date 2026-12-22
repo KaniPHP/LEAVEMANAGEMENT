@@ -7,15 +7,19 @@ use App\Models\LeaveType;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\DB;
 use Throwable;
+use App\Repositories\Contracts\LeaveTypeRepositoryInterface;
 
 class LeaveTypeController extends Controller
 {
+    public function __construct(private LeaveTypeRepositoryInterface $leaveTypes)
+    {
+    }
     /**
      * Display a listing of the resource.
      */
     public function index()
     {
-        $leaveTypes = LeaveType::orderBy('code')->get();
+        $leaveTypes = $this->leaveTypes->paginateOrdered(5);
         return view('leave-types.index', compact('leaveTypes'));
     }
 
@@ -38,7 +42,7 @@ class LeaveTypeController extends Controller
                 'code' => ['required', 'string', 'max:10', 'unique:leave_types,code'],
                 'default_days' => ['required', 'integer', 'min:0'],
             ]);
-            DB::transaction(fn () => LeaveType::create($validated));
+            DB::transaction(fn () => $this->leaveTypes->create($validated));
             return $request->expectsJson()
                 ? response()->json(['success'=>true,'message'=>'Leave type added successfully.','redirect'=>route('leave-types.index')])
                 : back()->with('success','Leave type added successfully.');
@@ -78,7 +82,7 @@ class LeaveTypeController extends Controller
                 'code' => ['required', 'string', 'max:10', 'unique:leave_types,code,' . $leaveType->id],
                 'default_days' => ['required', 'integer', 'min:0'],
             ]);
-            DB::transaction(fn () => $leaveType->update($validated));
+            DB::transaction(fn () => $this->leaveTypes->update($leaveType, $validated));
             return $request->expectsJson()
                 ? response()->json(['success'=>true,'message'=>'Leave type updated successfully.','redirect'=>route('leave-types.index')])
                 : back()->with('success','Leave type updated successfully.');
@@ -97,7 +101,7 @@ class LeaveTypeController extends Controller
     public function destroy(LeaveType $leaveType)
     {
         try {
-            DB::transaction(fn () => $leaveType->delete());
+            DB::transaction(fn () => $this->leaveTypes->delete($leaveType));
             return request()->expectsJson()
                 ? response()->json(['success'=>true,'message'=>'Leave type deleted successfully.','redirect'=>route('leave-types.index')])
                 : back()->with('success','Leave type deleted successfully.');

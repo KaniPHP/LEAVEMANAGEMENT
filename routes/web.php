@@ -40,7 +40,7 @@ Route::middleware('guest')->group(function () {
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', function () {
         $selectedYear = (int) request('year', now()->year);
-        $selectedMonth = request('month');
+        $selectedMonth = request('month', now()->month);
         $employeeCount = User::where('is_admin', false)->count();
         $departmentCount = User::where('is_admin', false)->whereNotNull('department')->distinct()->count('department');
         $recentEmployees = User::where('is_admin', false)->latest()->take(5)->get();
@@ -58,7 +58,8 @@ Route::middleware('auth')->group(function () {
                 ->whereYear('from_date', $selectedYear)
                 ->when($selectedMonth, fn ($query) => $query->whereMonth('from_date', (int) $selectedMonth))
                 ->latest()
-                ->paginate(10);
+                ->paginate(5)
+                ->withQueryString();
             return view('admin.dashboard', compact('employeeCount', 'departmentCount', 'recentEmployees', 'totalLeaves', 'pendingLeaves', 'approvedLeaves', 'rejectedLeaves', 'applications', 'selectedYear', 'selectedMonth'));
         }
 
@@ -97,12 +98,12 @@ Route::middleware('auth')->group(function () {
     Route::get('/leave-requests', function () {
         abort_unless(auth()->user()->is_admin, 403);
         $selectedYear = (int) request('year', now()->year);
-        $selectedMonth = request('month');
+        $selectedMonth = request('month', now()->month);
         $applications = LeaveApplication::with(['user', 'leaveType'])
             ->whereYear('from_date', $selectedYear)
             ->when($selectedMonth, fn ($query) => $query->whereMonth('from_date', (int) $selectedMonth))
             ->latest()
-            ->paginate(10)
+            ->paginate(5)
             ->withQueryString();
         return view('admin.leave-requests', compact('applications', 'selectedYear', 'selectedMonth'));
     })->name('leave-requests.index');

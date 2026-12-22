@@ -9,7 +9,7 @@
 <form method="GET" action="{{ route('dashboard') }}" class="card" style="display:flex;gap:10px;align-items:end;padding:12px;margin-bottom:18px">
 <div style="font-size:11px;font-weight:700">Year<select name="year" style="display:block;margin-top:6px;padding:8px;border:1px solid var(--line);border-radius:8px">@for($year=now()->year-5;$year<=now()->year+2;$year++)<option value="{{ $year }}" {{ $selectedYear==$year?'selected':'' }}>{{ $year }}</option>@endfor</select></div>
 <div style="font-size:11px;font-weight:700">Month<select name="month" style="display:block;margin-top:6px;padding:8px;border:1px solid var(--line);border-radius:8px"><option value="">All months</option>@for($month=1;$month<=12;$month++)<option value="{{ $month }}" {{ (string)$selectedMonth==(string)$month?'selected':'' }}>{{ \Illuminate\Support\Carbon::create()->month($month)->format('F') }}</option>@endfor</select></div>
-<button class="btn btn-secondary" type="submit">Filter</button></form>
+<button class="btn btn-secondary" type="submit">Filter</button><a class="btn" href="{{ route('dashboard') }}" style="background:transparent;color:var(--muted)">Clear</a></form>
 <div class="stats">
 <div class="card stat"><div class="stat-icon" style="background:#eeeafd;color:#8068e8">◷</div><strong>{{ $totalLeaves }}</strong><span>Total applications</span></div>
 <div class="card stat"><div class="stat-icon" style="background:#fff3d6;color:#b58a30">⌛</div><strong>{{ $pendingLeaves }}</strong><span>Pending leaves</span></div>

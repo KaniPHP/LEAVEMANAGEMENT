@@ -10,57 +10,45 @@ use App\Models\User;
 use App\Notifications\LeaveAppliedNotification;
 use Illuminate\Validation\ValidationException;
 use Throwable;
+use App\Repositories\Contracts\LeaveApplicationRepositoryInterface;
+use App\Repositories\Contracts\LeaveTypeRepositoryInterface;
 
 class LeaveApplicationController extends Controller
 {
+    public function __construct(
+        private LeaveApplicationRepositoryInterface $applications,
+        private LeaveTypeRepositoryInterface $leaveTypes
+    ) {
+    }
+
     /**
      * Display a listing of the resource.
      */
     public function index()
     {
         $selectedYear = (int) request('year', now()->year);
-        $selectedMonth = request('month');
+        $selectedMonth = request('month', now()->month);
         $balanceMonth = $selectedMonth ? (int) $selectedMonth : (int) now()->month;
         $selectedMonthName = \Illuminate\Support\Carbon::create($selectedYear, $balanceMonth, 1)->format('F Y');
 
-        $applicationsQuery = LeaveApplication::with(['leaveType'])
-            ->where('user_id', auth()->id())
-            ->whereYear('from_date', $selectedYear);
-
-        if ($selectedMonth) {
-            $applicationsQuery->whereMonth('from_date', (int) $selectedMonth);
-        }
-
-        $applications = $applicationsQuery->latest()->paginate(10)->withQueryString();
-        $leaveTypes = LeaveType::orderBy('code')->get();
+        $applications = $this->applications->paginateForUser(auth()->id(), $selectedYear, $selectedMonth ? (int) $selectedMonth : null, 5);
+        $leaveTypes = $this->leaveTypes->allOrdered();
         $balances = [];
 
         foreach ($leaveTypes as $leaveType) {
-            $usedQuery = LeaveApplication::withTrashed()
-                ->where('user_id', auth()->id())
-                ->where('leave_type_id', $leaveType->id)
-                ->where('status', 'approved')
-                ->whereYear('from_date', $selectedYear);
-            if ($leaveType->code !== 'EL') {
-                $usedQuery->whereMonth('from_date', $balanceMonth);
-            }
-            $used = $usedQuery->get()
-                ->sum(fn ($application) => (float) ($application->leave_days ?? ($application->from_date->diffInDays($application->to_date) + 1)));
+            $used = $this->applications->approvedLeaveDays(
+                auth()->id(),
+                $leaveType->id,
+                $selectedYear,
+                $leaveType->code === 'EL' ? null : $balanceMonth
+            );
 
             $balances[$leaveType->code] = max(0, $leaveType->default_days - $used);
         }
 
         $monthlyUsage = [];
         foreach ($leaveTypes as $leaveType) {
-            $monthlyUsage[$leaveType->code] = LeaveApplication::withTrashed()
-                ->where('user_id', auth()->id())
-                ->where('leave_type_id', $leaveType->id)
-                ->where('status', 'approved')
-                ->whereYear('from_date', $selectedYear)
-                ->get()
-                ->groupBy(fn ($application) => $application->from_date->format('m'))
-                ->map(fn ($items) => $items->sum(fn ($application) => (float) ($application->leave_days ?? ($application->from_date->diffInDays($application->to_date) + 1))))
-                ->all();
+            $monthlyUsage[$leaveType->code] = $this->applications->monthlyApprovedUsage(auth()->id(), $leaveType->id, $selectedYear);
         }
 
         return view('leaves.employee', compact(
@@ -105,26 +93,14 @@ class LeaveApplicationController extends Controller
                 $validated['half_day_period'] = null;
             }
 
-            $leaveType = LeaveType::findOrFail($validated['leave_type_id']);
-            $overlap = LeaveApplication::where('user_id', auth()->id())
-                ->whereIn('status', ['pending', 'approved'])
-                ->where(function ($query) use ($validated) {
-                    $query->whereBetween('from_date', [$validated['from_date'], $validated['to_date']])
-                        ->orWhereBetween('to_date', [$validated['from_date'], $validated['to_date']])
-                        ->orWhere(function ($query) use ($validated) {
-                            $query->where('from_date', '<=', $validated['from_date'])
-                                ->where('to_date', '>=', $validated['to_date']);
-                        });
-                })
-                ->where(function ($query) use ($validated) {
-                    if (($validated['duration_type'] ?? 'full') === 'full') {
-                        $query->whereRaw('1 = 1');
-                    } else {
-                        $query->where('duration_type', 'full')
-                            ->orWhere('half_day_period', $validated['half_day_period']);
-                    }
-                })
-                ->exists();
+            $leaveType = $this->leaveTypes->find((int) $validated['leave_type_id']);
+            $overlap = $this->applications->hasOverlappingLeave(
+                auth()->id(),
+                $validated['from_date'],
+                $validated['to_date'],
+                $validated['duration_type'],
+                $validated['half_day_period'] ?? null
+            );
 
             if ($overlap) {
                 throw ValidationException::withMessages([
@@ -132,23 +108,19 @@ class LeaveApplicationController extends Controller
                 ]);
             }
 
-            $usedQuery = LeaveApplication::where('user_id', auth()->id())
-                ->where('leave_type_id', $leaveType->id)
-                ->where('status', 'approved')
-                ->whereYear('from_date', date('Y', strtotime($validated['from_date'])));
-
-            if ($leaveType->code !== 'EL') {
-                $usedQuery->whereMonth('from_date', date('n', strtotime($validated['from_date'])));
-            }
-
-            $used = $usedQuery->get()->sum(fn ($item) => (float) ($item->leave_days ?? ($item->from_date->diffInDays($item->to_date) + 1)));
+            $used = $this->applications->approvedLeaveDays(
+                auth()->id(),
+                $leaveType->id,
+                (int) date('Y', strtotime($validated['from_date'])),
+                $leaveType->code === 'EL' ? null : (int) date('n', strtotime($validated['from_date']))
+            );
             if ($used + $leaveDays > $leaveType->default_days) {
                 throw ValidationException::withMessages([
                     'leave_type_id' => "Available {$leaveType->code} balance is insufficient.",
                 ]);
             }
 
-            $application = DB::transaction(fn () => LeaveApplication::create([
+            $application = DB::transaction(fn () => $this->applications->createApplication([
                 ...$validated,
                 'user_id' => auth()->id(),
                 'status' => 'pending',
@@ -194,9 +166,7 @@ class LeaveApplicationController extends Controller
     public function update(Request $request, string $id)
     {
         try {
-            $application = LeaveApplication::where('user_id', auth()->id())
-                ->whereKey($id)
-                ->firstOrFail();
+            $application = $this->applications->findForUser(auth()->id(), (int) $id);
 
             abort_unless($application->status === 'pending', 422);
 
@@ -217,46 +187,31 @@ class LeaveApplicationController extends Controller
                 $validated['half_day_period'] = null;
             }
 
-            $leaveType = LeaveType::findOrFail($validated['leave_type_id']);
-            $overlap = LeaveApplication::where('user_id', auth()->id())
-                ->where('id', '!=', $application->id)
-                ->whereIn('status', ['pending', 'approved'])
-                ->where(function ($query) use ($validated) {
-                    $query->whereBetween('from_date', [$validated['from_date'], $validated['to_date']])
-                        ->orWhereBetween('to_date', [$validated['from_date'], $validated['to_date']])
-                        ->orWhere(function ($query) use ($validated) {
-                            $query->where('from_date', '<=', $validated['from_date'])
-                                ->where('to_date', '>=', $validated['to_date']);
-                        });
-                })
-                ->where(function ($query) use ($validated) {
-                    if (($validated['duration_type'] ?? 'full') === 'full') {
-                        $query->whereRaw('1 = 1');
-                    } else {
-                        $query->where('duration_type', 'full')
-                            ->orWhere('half_day_period', $validated['half_day_period']);
-                    }
-                })
-                ->exists();
+            $leaveType = $this->leaveTypes->find((int) $validated['leave_type_id']);
+            $overlap = $this->applications->hasOverlappingLeave(
+                auth()->id(),
+                $validated['from_date'],
+                $validated['to_date'],
+                $validated['duration_type'],
+                $validated['half_day_period'] ?? null,
+                $application->id
+            );
 
             if ($overlap) {
                 throw ValidationException::withMessages(['from_date' => 'You already have a pending or approved leave in these dates.']);
             }
 
-            $days = (strtotime($validated['to_date']) - strtotime($validated['from_date'])) / 86400 + 1;
-            $usedQuery = LeaveApplication::where('user_id', auth()->id())
-                ->where('leave_type_id', $leaveType->id)
-                ->where('status', 'approved')
-                ->whereYear('from_date', date('Y', strtotime($validated['from_date'])));
-            if ($leaveType->code !== 'EL') {
-                $usedQuery->whereMonth('from_date', date('n', strtotime($validated['from_date'])));
-            }
-            $used = $usedQuery->get()->sum(fn ($item) => $item->leave_days ?? ($item->from_date->diffInDays($item->to_date) + 1));
+            $used = $this->applications->approvedLeaveDays(
+                auth()->id(),
+                $leaveType->id,
+                (int) date('Y', strtotime($validated['from_date'])),
+                $leaveType->code === 'EL' ? null : (int) date('n', strtotime($validated['from_date']))
+            );
             if ($used + $leaveDays > $leaveType->default_days) {
                 throw ValidationException::withMessages(['leave_type_id' => "Available {$leaveType->code} balance is insufficient."]);
             }
 
-            DB::transaction(fn () => $application->update([
+            DB::transaction(fn () => $this->applications->updateApplication($application, [
                 ...$validated,
                 'leave_days' => $leaveDays,
             ]));
@@ -280,12 +235,10 @@ class LeaveApplicationController extends Controller
     public function destroy(string $id)
     {
         try {
-            $application = LeaveApplication::where('user_id', auth()->id())
-                ->whereKey($id)
-                ->firstOrFail();
+            $application = $this->applications->findForUser(auth()->id(), (int) $id);
 
             abort_unless($application->status === 'pending', 422);
-            DB::transaction(fn () => $application->delete());
+            DB::transaction(fn () => $this->applications->deleteApplication($application));
 
             return request()->expectsJson()
                 ? response()->json(['success'=>true,'message'=>'Leave application deleted successfully.','redirect'=>route('leaves.index')])
